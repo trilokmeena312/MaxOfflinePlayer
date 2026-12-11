@@ -1,0 +1,514 @@
+package com.offline.maxplayer
+
+import android.app.AlertDialog
+import android.content.Context
+import android.content.pm.ActivityInfo
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.GestureDetector
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.widget.*
+import androidx.appcompat.app.AppCompatActivity
+import org.videolan.libvlc.LibVLC
+import org.videolan.libvlc.Media
+import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.util.VLCVideoLayout
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+class PlayerActivity : AppCompatActivity() {
+
+    private lateinit var libVLC: LibVLC
+    private lateinit var mediaPlayer: MediaPlayer
+    private lateinit var vlcVideoLayout: VLCVideoLayout
+
+    private lateinit var controlsOverlay: RelativeLayout
+    private lateinit var btnUnlock: ImageButton
+    private lateinit var tvGestureIndicator: TextView
+    private lateinit var tvVideoTitle: TextView
+    private lateinit var tvCurrentTime: TextView
+    private lateinit var tvTotalTime: TextView
+    private lateinit var seekBar: SeekBar
+    private lateinit var btnPlayPause: ImageButton
+    private lateinit var btnSpeed: Button
+    private lateinit var btnAspectRatio: Button
+
+    // Long-press speed overlay views
+    private lateinit var longPressSpeedOverlay: LinearLayout
+    private lateinit var speedRulerView: SpeedRulerView
+    private lateinit var tvLongPressSpeedLabel: TextView
+
+    // Fine-tune speed panel views
+    private lateinit var fineTuneSpeedPanel: LinearLayout
+    private lateinit var tvFineSpeedValue: TextView
+    private lateinit var seekBarFineSpeed: SeekBar
+
+    private var isLocked = false
+    private var isControlsVisible = true
+    private var normalSpeed = 1.0f
+    private var isLongPressSpeedActive = false
+    private var longPressStartX = 0f
+
+    private var scaleIndex = 0
+    private val scaleModes = listOf(
+        MediaPlayer.ScaleType.SURFACE_BEST_FIT to "FIT",
+        MediaPlayer.ScaleType.SURFACE_FILL to "STRETCH",
+        MediaPlayer.ScaleType.SURFACE_FIT_SCREEN to "CROP",
+        MediaPlayer.ScaleType.SURFACE_ORIGINAL to "100%"
+    )
+
+    private lateinit var audioManager: AudioManager
+    private var maxVolume = 15
+    private var currentBrightness = 0.5f
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val hideControlsRunnable = Runnable { hideControls() }
+    private val hideIndicatorRunnable = Runnable { tvGestureIndicator.visibility = View.GONE }
+
+    private val updateProgressRunnable = object : Runnable {
+        override fun run() {
+            if (::mediaPlayer.isInitialized && mediaPlayer.isPlaying) {
+                val time = mediaPlayer.time
+                val length = mediaPlayer.length
+                if (length > 0) {
+                    seekBar.max = length.toInt()
+                    seekBar.progress = time.toInt()
+                    tvCurrentTime.text = formatTime(time)
+                    tvTotalTime.text = formatTime(length)
+                }
+            }
+            handler.postDelayed(this, 500)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_player)
+        enableFullScreen()
+
+        initViews()
+        initVLC()
+        setupControls()
+        setupFineTuneSpeedPanel()
+        setupGestures()
+
+        val videoUri: Uri? = intent.data
+        val videoTitle = intent.getStringExtra("VIDEO_TITLE") ?: videoUri?.lastPathSegment ?: "Offline Video"
+        tvVideoTitle.text = videoTitle
+
+        if (videoUri != null) {
+            playVideo(videoUri)
+        } else {
+            Toast.makeText(this, "No video file found", Toast.LENGTH_SHORT).show()
+            finish()
+        }
+    }
+
+    private fun initViews() {
+        vlcVideoLayout = findViewById(R.id.vlcVideoLayout)
+        controlsOverlay = findViewById(R.id.controlsOverlay)
+        btnUnlock = findViewById(R.id.btnUnlock)
+        tvGestureIndicator = findViewById(R.id.tvGestureIndicator)
+        tvVideoTitle = findViewById(R.id.tvVideoTitle)
+        tvCurrentTime = findViewById(R.id.tvCurrentTime)
+        tvTotalTime = findViewById(R.id.tvTotalTime)
+        seekBar = findViewById(R.id.seekBar)
+        btnPlayPause = findViewById(R.id.btnPlayPause)
+        btnSpeed = findViewById(R.id.btnSpeed)
+        btnAspectRatio = findViewById(R.id.btnAspectRatio)
+
+        longPressSpeedOverlay = findViewById(R.id.longPressSpeedOverlay)
+        speedRulerView = findViewById(R.id.speedRulerView)
+        tvLongPressSpeedLabel = findViewById(R.id.tvLongPressSpeedLabel)
+
+        fineTuneSpeedPanel = findViewById(R.id.fineTuneSpeedPanel)
+        tvFineSpeedValue = findViewById(R.id.tvFineSpeedValue)
+        seekBarFineSpeed = findViewById(R.id.seekBarFineSpeed)
+
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+    }
+
+    private fun initVLC() {
+        val options = ArrayList<String>().apply {
+            add("--aout=opensles")
+            add("--audio-time-stretch")
+            add("-vvv")
+        }
+        libVLC = LibVLC(this, options)
+        mediaPlayer = MediaPlayer(libVLC)
+        mediaPlayer.attachViews(vlcVideoLayout, null, true, false)
+    }
+
+    private fun playVideo(uri: Uri) {
+        val fd = contentResolver.openFileDescriptor(uri, "r")
+        if (fd != null) {
+            val media = Media(libVLC, fd.fileDescriptor).apply {
+                setHWDecoderEnabled(true, false)
+            }
+            mediaPlayer.media = media
+            media.release()
+            mediaPlayer.play()
+            handler.post(updateProgressRunnable)
+            resetHideTimer()
+        }
+    }
+
+    private fun setupControls() {
+        findViewById<ImageButton>(R.id.btnBack).setOnClickListener { finish() }
+
+        btnPlayPause.setOnClickListener {
+            if (mediaPlayer.isPlaying) {
+                mediaPlayer.pause()
+                btnPlayPause.setImageResource(android.R.drawable.ic_media_play)
+            } else {
+                mediaPlayer.play()
+                btnPlayPause.setImageResource(android.R.drawable.ic_media_pause)
+            }
+            resetHideTimer()
+        }
+
+        findViewById<ImageButton>(R.id.btnRewind).setOnClickListener {
+            seekBy(-10000)
+            resetHideTimer()
+        }
+
+        findViewById<ImageButton>(R.id.btnForward).setOnClickListener {
+            seekBy(10000)
+            resetHideTimer()
+        }
+
+        btnSpeed.setOnClickListener {
+            fineTuneSpeedPanel.visibility =
+                if (fineTuneSpeedPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            resetHideTimer()
+        }
+
+        findViewById<Button>(R.id.btnAudioTrack).setOnClickListener {
+            showTrackDialog(isAudio = true)
+            resetHideTimer()
+        }
+
+        findViewById<Button>(R.id.btnSubtitle).setOnClickListener {
+            showTrackDialog(isAudio = false)
+            resetHideTimer()
+        }
+
+        findViewById<ImageButton>(R.id.btnLock).setOnClickListener {
+            isLocked = true
+            controlsOverlay.visibility = View.GONE
+            fineTuneSpeedPanel.visibility = View.GONE
+            btnUnlock.visibility = View.VISIBLE
+        }
+
+        btnUnlock.setOnClickListener {
+            isLocked = false
+            btnUnlock.visibility = View.GONE
+            showControls()
+        }
+
+        btnAspectRatio.setOnClickListener {
+            scaleIndex = (scaleIndex + 1) % scaleModes.size
+            val (scaleType, label) = scaleModes[scaleIndex]
+            mediaPlayer.videoScale = scaleType
+            btnAspectRatio.text = label
+            showGestureFeedback("Zoom: $label")
+            resetHideTimer()
+        }
+
+        findViewById<ImageButton>(R.id.btnRotate).setOnClickListener {
+            requestedOrientation = if (requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) {
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
+            resetHideTimer()
+        }
+
+        seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) {
+                    mediaPlayer.time = progress.toLong()
+                    tvCurrentTime.text = formatTime(progress.toLong())
+                }
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) { handler.removeCallbacks(hideControlsRunnable) }
+            override fun onStopTrackingTouch(sb: SeekBar?) { resetHideTimer() }
+        })
+    }
+
+    private fun setupFineTuneSpeedPanel() {
+        // Range: 0.25x to 4.00x in 0.05x steps -> 75 steps (0 = 0.25x, 15 = 1.00x, 75 = 4.00x)
+        seekBarFineSpeed.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) {
+                    val speed = 0.25f + (progress * 0.05f)
+                    applyNormalSpeed(speed)
+                }
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+
+        findViewById<Button>(R.id.btnSpeedMinus).setOnClickListener {
+            applyNormalSpeed((normalSpeed - 0.05f).coerceIn(0.25f, 4.0f))
+        }
+
+        findViewById<Button>(R.id.btnSpeedPlus).setOnClickListener {
+            applyNormalSpeed((normalSpeed + 0.05f).coerceIn(0.25f, 4.0f))
+        }
+
+        findViewById<Button>(R.id.btnPreset05).setOnClickListener { applyNormalSpeed(0.5f) }
+        findViewById<Button>(R.id.btnPreset10).setOnClickListener { applyNormalSpeed(1.0f) }
+        findViewById<Button>(R.id.btnPreset15).setOnClickListener { applyNormalSpeed(1.5f) }
+        findViewById<Button>(R.id.btnPreset20).setOnClickListener { applyNormalSpeed(2.0f) }
+    }
+
+    private fun applyNormalSpeed(speed: Float) {
+        normalSpeed = ((speed * 20).roundToInt() / 20f).coerceIn(0.25f, 4.0f)
+        mediaPlayer.rate = normalSpeed
+        val formatted = String.format(Locale.US, "%.2fx", normalSpeed)
+        tvFineSpeedValue.text = formatted
+        btnSpeed.text = String.format(Locale.US, "%.1fx", normalSpeed)
+        seekBarFineSpeed.progress = ((normalSpeed - 0.25f) / 0.05f).roundToInt()
+    }
+
+    private fun showTrackDialog(isAudio: Boolean) {
+        val tracks = if (isAudio) mediaPlayer.audioTracks else mediaPlayer.spuTracks
+        if (tracks.isNullOrEmpty()) {
+            Toast.makeText(this, if (isAudio) "No extra audio tracks" else "No subtitles found", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val names = tracks.map { it.name }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle(if (isAudio) "Select Audio Track" else "Select Subtitle")
+            .setItems(names) { _, which ->
+                val trackId = tracks[which].id
+                if (isAudio) mediaPlayer.audioTrack = trackId else mediaPlayer.spuTrack = trackId
+            }
+            .show()
+    }
+
+    private fun setupGestures() {
+        val rootLayout = findViewById<FrameLayout>(R.id.rootPlayerLayout)
+        var initialX = 0f
+        var initialY = 0f
+        var initialVol = 0
+        var initialBright = 0.5f
+        var initialTime = 0L
+        var gestureMode = 0 // 0=none, 1=brightness, 2=volume, 3=seek
+
+        val gestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                if (fineTuneSpeedPanel.visibility == View.VISIBLE) {
+                    fineTuneSpeedPanel.visibility = View.GONE
+                    return true
+                }
+                if (isLocked) {
+                    btnUnlock.visibility = if (btnUnlock.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                } else {
+                    if (isControlsVisible) hideControls() else showControls()
+                }
+                return true
+            }
+
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                if (isLocked) return true
+                val width = rootLayout.width
+                if (e.x < width / 3f) {
+                    seekBy(-10000)
+                } else if (e.x > (width * 2) / 3f) {
+                    seekBy(10000)
+                } else {
+                    btnPlayPause.performClick()
+                }
+                return true
+            }
+
+            override fun onLongPress(e: MotionEvent) {
+                if (isLocked || !mediaPlayer.isPlaying) return
+                isLongPressSpeedActive = true
+                longPressStartX = e.x
+
+                // Start at 2.0x speed immediately (like Screenshot 2)
+                mediaPlayer.rate = 2.0f
+                speedRulerView.currentSpeed = 2.0f
+                speedRulerView.visibility = View.GONE
+                tvLongPressSpeedLabel.text = "▶  2.0x Speed Playing"
+                longPressSpeedOverlay.visibility = View.VISIBLE
+                hideControls()
+            }
+        })
+
+        rootLayout.setOnTouchListener { _, event ->
+            gestureDetector.onTouchEvent(event)
+            if (isLocked) return@setOnTouchListener true
+
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    initialX = event.x
+                    initialY = event.y
+                    initialVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                    initialBright = window.attributes.screenBrightness.let { if (it < 0) 0.5f else it }
+                    initialTime = mediaPlayer.time
+                    gestureMode = 0
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (isLongPressSpeedActive) {
+                        val dx = event.x - longPressStartX
+                        // Show full ruler once user starts sliding left/right (like Screenshot 1)
+                        if (abs(dx) > 15 && speedRulerView.visibility != View.VISIBLE) {
+                            speedRulerView.visibility = View.VISIBLE
+                        }
+                        if (speedRulerView.visibility == View.VISIBLE) {
+                            val width = rootLayout.width.toFloat().coerceAtLeast(1f)
+                            // Map horizontal drag across screen width to 0.25x .. 4.0x centered at 2.0x
+                            val speedChange = (dx / (width * 0.65f)) * 3.75f
+                            val rawSpeed = (2.0f + speedChange).coerceIn(0.25f, 4.0f)
+                            // Snap smoothly to 0.05x increments
+                            val snappedSpeed = ((rawSpeed * 20).roundToInt() / 20f).coerceIn(0.25f, 4.0f)
+
+                            mediaPlayer.rate = snappedSpeed
+                            speedRulerView.currentSpeed = snappedSpeed
+                            val labelStr = if ((snappedSpeed * 10) % 1 == 0f) {
+                                String.format(Locale.US, "▶  %.1fx Speed Playing", snappedSpeed)
+                            } else {
+                                String.format(Locale.US, "▶  %.2fx Speed Playing", snappedSpeed)
+                            }
+                            tvLongPressSpeedLabel.text = labelStr
+                        }
+                        return@setOnTouchListener true
+                    }
+
+                    val dx = event.x - initialX
+                    val dy = initialY - event.y
+                    val width = rootLayout.width
+                    val height = rootLayout.height
+
+                    if (gestureMode == 0 && (abs(dx) > 30 || abs(dy) > 30)) {
+                        gestureMode = if (abs(dx) > abs(dy)) 3 else if (initialX < width / 2f) 1 else 2
+                    }
+
+                    when (gestureMode) {
+                        1 -> {
+                            val delta = dy / height
+                            currentBrightness = (initialBright + delta).coerceIn(0.01f, 1.0f)
+                            val lp = window.attributes
+                            lp.screenBrightness = currentBrightness
+                            window.attributes = lp
+                            showGestureFeedback("Brightness: ${(currentBrightness * 100).toInt()}%")
+                        }
+                        2 -> {
+                            val deltaVol = ((dy / height) * maxVolume).toInt()
+                            val newVol = (initialVol + deltaVol).coerceIn(0, maxVolume)
+                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, newVol, 0)
+                            val pct = ((newVol.toFloat() / maxVolume) * 100).toInt()
+                            showGestureFeedback("Volume: $pct%")
+                        }
+                        3 -> {
+                            val seekDelta = ((dx / width) * 90000).toLong()
+                            val targetTime = (initialTime + seekDelta).coerceIn(0L, mediaPlayer.length)
+                            mediaPlayer.time = targetTime
+                            showGestureFeedback("${formatTime(targetTime)} / ${formatTime(mediaPlayer.length)}")
+                        }
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (isLongPressSpeedActive) {
+                        isLongPressSpeedActive = false
+                        longPressSpeedOverlay.visibility = View.GONE
+                        speedRulerView.visibility = View.GONE
+                        // Restore previous normal speed on release
+                        mediaPlayer.rate = normalSpeed
+                    }
+                }
+            }
+            true
+        }
+    }
+
+    private fun seekBy(ms: Long) {
+        val target = (mediaPlayer.time + ms).coerceIn(0L, mediaPlayer.length)
+        mediaPlayer.time = target
+        showGestureFeedback(if (ms > 0) "+${ms / 1000}s" else "${ms / 1000}s")
+    }
+
+    private fun showGestureFeedback(text: String) {
+        tvGestureIndicator.text = text
+        tvGestureIndicator.visibility = View.VISIBLE
+        handler.removeCallbacks(hideIndicatorRunnable)
+        handler.postDelayed(hideIndicatorRunnable, 900)
+    }
+
+    private fun showControls() {
+        isControlsVisible = true
+        controlsOverlay.visibility = View.VISIBLE
+        resetHideTimer()
+    }
+
+    private fun hideControls() {
+        isControlsVisible = false
+        controlsOverlay.visibility = View.GONE
+    }
+
+    private fun resetHideTimer() {
+        handler.removeCallbacks(hideControlsRunnable)
+        handler.postDelayed(hideControlsRunnable, 4000)
+    }
+
+    private fun formatTime(ms: Long): String {
+        val totalSeconds = ms / 1000
+        val hours = totalSeconds / 3600
+        val minutes = (totalSeconds % 3600) / 60
+        val seconds = totalSeconds % 60
+        return if (hours > 0) {
+            String.format(Locale.getDefault(), "%02d:%02d:%02d", hours, minutes, seconds)
+        } else {
+            String.format(Locale.getDefault(), "%02d:%02d", minutes, seconds)
+        }
+    }
+
+    private fun enableFullScreen() {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            window.insetsController?.let {
+                it.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                )
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (::mediaPlayer.isInitialized && mediaPlayer.isPlaying) {
+            mediaPlayer.pause()
+            btnPlayPause.setImageResource(android.R.drawable.ic_media_play)
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        handler.removeCallbacksAndMessages(null)
+        if (::mediaPlayer.isInitialized) {
+            mediaPlayer.stop()
+            mediaPlayer.detachViews()
+            mediaPlayer.release()
+        }
+        if (::libVLC.isInitialized) {
+            libVLC.release()
+        }
+    }
+}
