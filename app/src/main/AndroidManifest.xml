@@ -1,0 +1,102 @@
+package com.offline.maxplayer
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.util.AttributeSet
+import android.view.View
+import java.util.Locale
+
+class SpeedRulerView @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null
+) : View(context, attrs) {
+
+    var currentSpeed: Float = 2.0f
+        set(value) {
+            field = value.coerceIn(0.25f, 4.0f)
+            invalidate()
+        }
+
+    private val ticks = listOf(0.5f, 1.0f, 1.5f, 2.0f, 2.5f, 3.0f)
+
+    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#66FFFFFF")
+        strokeWidth = 6f
+        strokeCap = Paint.Cap.ROUND
+    }
+
+    private val activeLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        strokeWidth = 6f
+        strokeCap = Paint.Cap.ROUND
+    }
+
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+    }
+
+    private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#2196F3")
+    }
+
+    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#CCCCCC")
+        textSize = 26f
+        textAlign = Paint.Align.CENTER
+    }
+
+    private val activeLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#2196F3")
+        textSize = 27f
+        isFakeBoldText = true
+        textAlign = Paint.Align.CENTER
+    }
+
+    private val endLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = 30f
+        textAlign = Paint.Align.CENTER
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val lineY = h * 0.68f
+        val textY = h * 0.34f
+
+        val leftMargin = 85f
+        val rightMargin = w - 85f
+        val trackWidth = rightMargin - leftMargin
+
+        // End labels: 0.25x & 4.0x
+        canvas.drawText("0.25x", 40f, lineY + 10f, endLabelPaint)
+        canvas.drawText("4.0x", w - 40f, lineY + 10f, endLabelPaint)
+
+        // Base track
+        canvas.drawLine(leftMargin, lineY, rightMargin, lineY, linePaint)
+
+        // Thumb position (0.25x -> 0.0, 4.0x -> 1.0)
+        val fraction = ((currentSpeed - 0.25f) / (4.0f - 0.25f)).coerceIn(0f, 1f)
+        val thumbX = leftMargin + fraction * trackWidth
+
+        // Active white progress line up to thumb
+        canvas.drawLine(leftMargin, lineY, thumbX, lineY, activeLinePaint)
+
+        // Tick dots & labels (0.5x, 1.0x, 1.5x, 2.0x, 2.5x, 3.0x)
+        for (tick in ticks) {
+            val tFrac = (tick - 0.25f) / (4.0f - 0.25f)
+            val tx = leftMargin + tFrac * trackWidth
+            canvas.drawCircle(tx, lineY, 5f, dotPaint)
+
+            val isSelected = kotlin.math.abs(currentSpeed - tick) < 0.13f
+            val paintToUse = if (isSelected) activeLabelPaint else labelPaint
+            canvas.drawText(String.format(Locale.US, "%.1fx", tick), tx, textY, paintToUse)
+        }
+
+        // Blue thumb circle
+        canvas.drawCircle(thumbX, lineY, 13f, thumbPaint)
+    }
+}
